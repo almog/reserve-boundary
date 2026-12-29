@@ -4,14 +4,9 @@ A minimal Android app that checks whether you're inside a declared Israeli natur
 
 Results describe the bundled maps at the last GPS fix. They cannot establish whether camping or access is permitted. Distances are straight-line estimates to a boundary, without any routing or terrain information.
 
-When you are inside a reserve, the app shows:
-- The reserve/park name
-- Distance to the nearest exit (boundary edge)
-- A live compass arrow pointing toward the nearest exit
+Inside a reserve or national park, the app shows its name and the distance and bearing to the nearest exit. Outside, it shows the nearest reserve or park and the distance and bearing to its boundary.
 
-When you are outside any reserve, the app shows the name and distance of the nearest one, with a compass arrow pointing toward it.
-
-The app also shows a secondary military fire range status from the bundled GovMap layer. The compass remains tied to the nature reserve/national park result.
+The military fire range status comes from a separate GovMap layer. The compass always refers to the reserve or park boundary.
 
 The app compares the reported accuracy radius with the distance to the nearest boundary on each map. If the radius reaches a reserve or park boundary, the app shows **?** and hides the compass. If it reaches a fire range boundary, the app warns that you may be inside a range. When accuracy is unavailable, both results are uncertain.
 
@@ -19,13 +14,17 @@ The app listens for location updates while in the foreground, using Android's lo
 
 ## Compass
 
-Hold the phone with the screen facing up. The green arrow turns smoothly toward the nearest boundary. Compass warnings leave the GPS result and distance visible.
+Hold the phone with the screen facing up. The green arrow points toward the nearest boundary. The N, E, S and W labels rotate as you turn the phone.
+
+The center of the dial shows the bearing from your GPS position to that boundary. The arc traces the angle clockwise from north, with a tick every 5°. For example, **E 71°** is 19° north of east. Turning the phone leaves the bearing unchanged, so you can check it against a map.
 
 - Low sensor accuracy or an estimated heading error of at least 20° turns the arrow amber.
 - An unreliable sensor reading or an estimated error of at least 45° hides the arrow.
 - Tilting the screen 70° or more from horizontal hides the arrow to prevent it from reversing. Lower the phone below 60° to resume.
 
-When the compass needs calibration, follow the on-screen phone through a figure eight. The guide stays still if system animations are disabled. It disappears automatically when accuracy recovers.
+When the heading is unavailable, the dial stays in place with [North up and a gray arc](docs/screenshots/north-up.png). The bearing remains visible without a live arrow. If the GPS fix expires or the reserve verdict becomes uncertain, the whole dial disappears.
+
+To calibrate, follow the small figure eight below the dial. The guide stays still if system animations are disabled and disappears when accuracy recovers.
 
 The arrow and its color recover automatically after 0.4 seconds of consistent improved readings. The app uses the rotation vector and checks the magnetometer's accuracy when available.
 
@@ -35,11 +34,11 @@ These screenshots show the app using simulated GPS and compass readings with the
 
 | Inside a national park | Outside all reserves and parks |
 |:---:|:---:|
-| <img src="docs/screenshots/inside.png" width="300" alt="Inside Har Tavor National Park. The green arrow points toward the nearest exit, about 435 m away."> | <img src="docs/screenshots/outside.png" width="300" alt="Outside all mapped reserves and parks. The arrow points toward Mizla'ot Hamakhtesh Hagadol Nature Reserve, about 886 m away."> |
+| <img src="docs/screenshots/inside.png" width="300" alt="Inside Har Tavor National Park. The nearest exit is about 435 m southwest at 204°."> | <img src="docs/screenshots/outside.png" width="300" alt="Outside all mapped reserves and parks. Mizla'ot Hamakhtesh Hagadol Nature Reserve is about 886 m northeast at 54°."> |
 
 | Uncertain GPS position | Compass calibration in Hebrew |
 |:---:|:---:|
-| <img src="docs/screenshots/boundary.png" width="300" alt="A question mark replaces the verdict and the compass is hidden. GPS accuracy is 10 m and the Har Tavor boundary is about 5 m away."> | <img src="docs/screenshots/calibration-he.png" width="300" alt="At Zippori National Park, low compass accuracy turns the arrow amber and brings up a figure-eight guide with Hebrew instructions."> |
+| <img src="docs/screenshots/boundary.png" width="300" alt="A question mark replaces the verdict and the compass is hidden. GPS accuracy is 10 m and the Har Tavor boundary is about 5 m away."> | <img src="docs/screenshots/calibration-he.png" width="300" alt="At Zippori National Park the dial shows W 274° with an amber arrow. A small figure eight and Hebrew instructions appear below it."> |
 
 ## Data
 

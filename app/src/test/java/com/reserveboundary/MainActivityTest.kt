@@ -17,6 +17,8 @@ import android.widget.ScrollView
 import android.widget.TextView
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -98,10 +100,11 @@ class MainActivityTest {
         main.idle()
     }
 
-    private fun arrowColor(): Int {
+    private fun arrowColor(): Int? {
         val canvas = Canvas()
         activity.findViewById<ExitCompassView>(R.id.exitCompass).draw(canvas)
-        return shadowOf(canvas).getDrawnPathPaint(0).color
+        val drawn = shadowOf(canvas)
+        return if (drawn.hasDrawnPath()) drawn.getDrawnPathPaint(0).color else null
     }
 
     @Test fun warnsOnBothSidesOfReserveBoundaryAndClearsWithBetterSeparation() {
@@ -199,10 +202,87 @@ class MainActivityTest {
         grantInSettings()
         simulateHarTavorFix()
         assertTrue(activity.findViewById<TextView>(R.id.detail).text.contains("הר תבור"))
-        assertEquals(View.GONE, activity.findViewById<View>(R.id.exitCompass).visibility)
+        val bearing = activity.findViewById<TextView>(R.id.targetBearing)
+        assertTrue(bearing.isShown)
+        assertEquals("SW 204°", bearing.text.toString())
+        assertTrue(bearing.contentDescription.contains("ליציאה"))
+        assertTrue(activity.findViewById<View>(R.id.exitCompass).isShown)
+        assertTrue(activity.findViewById<View>(R.id.northUp).isShown)
+        assertNull(arrowColor())
         controller.pause().resume()
         main.idle()
         assertEquals("", activity.findViewById<TextView>(R.id.verdict).text.toString())
+        assertFalse(bearing.isShown)
+    }
+
+    @Test fun targetBearingFollowsTheFixEvenWhenTheCompassTurnsOrLosesAccuracy() {
+        val rotation = ShadowSensor.newInstance(Sensor.TYPE_ROTATION_VECTOR)
+        shadowOf(activity.getSystemService(SensorManager::class.java)).addSensor(rotation)
+        grantInSettings()
+        val bearing = activity.findViewById<TextView>(R.id.targetBearing)
+        assertFalse(bearing.isShown)
+        simulateHarTavorFix()
+        assertTrue(bearing.isShown)
+        assertEquals("SW 204°", bearing.text.toString())
+        sendReading(rotation)
+        sendReading(rotation, values = floatArrayOf(0f, 0f, -0.70710677f, 0.70710677f))
+        assertEquals("SW 204°", bearing.text.toString())
+        sendReading(rotation, SensorManager.SENSOR_STATUS_UNRELIABLE)
+        assertTrue(activity.findViewById<View>(R.id.exitCompass).isShown)
+        assertNull(arrowColor())
+        assertTrue(bearing.isShown)
+        assertEquals("SW 204°", bearing.text.toString())
+
+        main.idleFor(6, TimeUnit.SECONDS)
+        simulateFix(30.96936, 35.01583, 5f)
+        assertTrue(bearing.isShown)
+        assertEquals("NE 54°", bearing.text.toString())
+        assertEquals(activity.getString(R.string.bearing_to_boundary, "NE", 54), bearing.contentDescription)
+        main.idleFor(LocationHelper.MAX_AGE_MS + 1, TimeUnit.MILLISECONDS)
+        assertFalse(bearing.isShown)
+        assertTrue(bearing.text.isEmpty())
+        assertNull(bearing.contentDescription)
+    }
+
+    @Test
+    @Config(qualifiers = "w384dp-h776dp-xhdpi")
+    fun dialStaysPutAsAnInitiallyUnreliableHeadingRecovers() {
+        val rotation = ShadowSensor.newInstance(Sensor.TYPE_ROTATION_VECTOR)
+        shadowOf(activity.getSystemService(SensorManager::class.java)).addSensor(rotation)
+        grantInSettings()
+        sendReading(rotation, SensorManager.SENSOR_STATUS_UNRELIABLE)
+        simulateFix(30.96936, 35.01583, 5f)
+        val dial = activity.findViewById<View>(R.id.exitCompass)
+        val bearing = activity.findViewById<TextView>(R.id.targetBearing)
+        val guide = activity.findViewById<View>(R.id.calibrationGuide)
+        val northUp = activity.findViewById<View>(R.id.northUp)
+        fun position(view: View) = IntArray(2).also { view.getLocationOnScreen(it) }.toList()
+        assertTrue(dial.isShown && northUp.isShown && guide.isShown)
+        assertNull(arrowColor())
+        assertEquals("NE 54°", bearing.text.toString())
+        val origin = position(dial)
+        assertTrue(position(guide)[1] >= origin[1] + dial.height)
+        assertEquals(origin[0] + dial.width / 2, position(guide)[0] + guide.width / 2)
+        assertTrue(guide.width < dial.width && guide.height < dial.height / 2)
+        assertEquals(dial.width / 2, bearing.left + bearing.width / 2)
+        assertEquals(dial.height / 2, bearing.top + bearing.height / 2)
+
+        sendReading(rotation, SensorManager.SENSOR_STATUS_ACCURACY_LOW)
+        main.idleFor(500, TimeUnit.MILLISECONDS)
+        sendReading(rotation, SensorManager.SENSOR_STATUS_ACCURACY_LOW)
+        assertEquals(origin, position(dial))
+        assertTrue(guide.isShown)
+        assertFalse(northUp.isShown)
+        assertEquals(activity.getColor(R.color.amber_warn), arrowColor())
+
+        sendReading(rotation)
+        main.idleFor(500, TimeUnit.MILLISECONDS)
+        sendReading(rotation)
+        assertTrue(dial.isShown)
+        assertEquals(origin, position(dial))
+        assertEquals("NE 54°", bearing.text.toString())
+        assertFalse(guide.isShown)
+        assertEquals(activity.getColor(R.color.green_yes), arrowColor())
     }
 
     @Test fun compassAccuracyChangesTheArrowAndHintWithoutChangingTheGpsResult() {
@@ -219,48 +299,49 @@ class MainActivityTest {
         val hint = activity.findViewById<TextView>(R.id.compassHint)
         val detail = activity.findViewById<TextView>(R.id.detail).text.toString()
         sendReading(rotation)
-        assertEquals(View.VISIBLE, arrow.visibility)
+        assertTrue(arrow.isShown)
         assertEquals(activity.getColor(R.color.green_yes), arrowColor())
         assertEquals(View.GONE, guide.visibility)
-        assertEquals(View.GONE, hint.visibility)
+        assertFalse(hint.isShown)
 
         sendReading(field, SensorManager.SENSOR_STATUS_ACCURACY_LOW, floatArrayOf(1f, 2f, 3f))
         sendReading(rotation)
-        assertEquals(View.VISIBLE, arrow.visibility)
+        assertTrue(arrow.isShown)
         assertEquals(activity.getColor(R.color.amber_warn), arrowColor())
         assertTrue(guide.isShown)
-        assertTrue(guide.width > 0 && guide.left >= arrow.right)
-        assertEquals(View.VISIBLE, hint.visibility)
+        assertTrue(hint.isShown)
         assertEquals(activity.getString(R.string.compass_low_accuracy), hint.text.toString())
-        assertTrue(hint.top >= row.bottom)
-        assertTrue(activity.findViewById<View>(R.id.fireRangeDetail).top >= hint.bottom)
+        val help = activity.findViewById<View>(R.id.compassHelp)
+        assertTrue(help.top >= row.bottom)
+        assertTrue(activity.findViewById<View>(R.id.fireRangeDetail).top >= help.bottom)
 
         activity.onAccuracyChanged(field, SensorManager.SENSOR_STATUS_UNRELIABLE)
         main.idle()
-        assertEquals(View.GONE, arrow.visibility)
+        assertTrue(arrow.isShown)
+        assertNull(arrowColor())
         assertTrue(guide.isShown)
-        assertEquals(row.width, guide.width)
         assertEquals(activity.getString(R.string.compass_unreliable), hint.text.toString())
         assertEquals(activity.getString(R.string.yes_in_reserve), activity.findViewById<TextView>(R.id.verdict).text)
         assertEquals(detail, activity.findViewById<TextView>(R.id.detail).text.toString())
 
         activity.onAccuracyChanged(field, SensorManager.SENSOR_STATUS_ACCURACY_HIGH)
-        assertEquals(View.GONE, arrow.visibility)
+        assertNull(arrowColor())
         sendReading(rotation)
         main.idleFor(500, TimeUnit.MILLISECONDS)
         sendReading(rotation)
-        assertEquals(View.VISIBLE, arrow.visibility)
+        assertTrue(arrow.isShown)
         assertEquals(activity.getColor(R.color.green_yes), arrowColor())
         assertEquals(View.GONE, guide.visibility)
-        assertEquals(View.GONE, hint.visibility)
+        assertFalse(hint.isShown)
         controller.pause()
         assertTrue(!sensors.hasListener(activity))
-        assertEquals(View.GONE, arrow.visibility)
+        assertFalse(arrow.isShown)
         controller.resume()
         main.idle()
         simulateFix(32.68430, 35.386715, 4f)
-        assertEquals(View.GONE, arrow.visibility)
-        assertEquals(View.GONE, hint.visibility)
+        assertTrue(arrow.isShown)
+        assertNull(arrowColor())
+        assertFalse(hint.isShown)
     }
 
     @Test
@@ -273,28 +354,33 @@ class MainActivityTest {
         val arrow = activity.findViewById<View>(R.id.exitCompass)
         val guide = activity.findViewById<CalibrationGuideView>(R.id.calibrationGuide)
         val hint = activity.findViewById<TextView>(R.id.compassHint)
+        val bearing = activity.findViewById<TextView>(R.id.targetBearing)
         val upright = floatArrayOf(0.70710677f, 0f, 0f, 0.70710677f)
         sendReading(rotation, values = upright)
-        assertEquals(View.GONE, arrow.visibility)
+        assertTrue(bearing.isShown)
+        assertTrue(arrow.isShown)
+        assertNull(arrowColor())
         assertEquals(View.GONE, guide.visibility)
-        assertEquals(View.VISIBLE, hint.visibility)
+        assertTrue(hint.isShown)
         assertTrue(hint.text.contains("אופקי"))
         sendReading(rotation)
         main.idleFor(500, TimeUnit.MILLISECONDS)
         sendReading(rotation)
-        assertEquals(View.VISIBLE, arrow.visibility)
-        assertEquals(View.GONE, hint.visibility)
+        assertTrue(arrow.isShown)
+        assertFalse(hint.isShown)
 
         sendReading(rotation, SensorManager.SENSOR_STATUS_UNRELIABLE)
-        assertEquals(View.GONE, arrow.visibility)
+        assertTrue(arrow.isShown)
+        assertNull(arrowColor())
         assertTrue(guide.isShown)
         assertTrue(hint.text.contains("מצפן"))
         main.idleFor(6, TimeUnit.SECONDS)
         simulateFix(32.68072, 35.38483, 10f)
         sendReading(rotation, values = upright)
-        assertEquals(View.GONE, arrow.visibility)
+        assertFalse(bearing.isShown)
+        assertFalse(arrow.isShown)
         assertEquals(View.GONE, guide.visibility)
-        assertEquals(View.GONE, hint.visibility)
+        assertFalse(hint.isShown)
         assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.caveat).visibility)
     }
 

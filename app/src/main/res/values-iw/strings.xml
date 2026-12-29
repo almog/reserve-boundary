@@ -22,6 +22,9 @@
     <string name="boundary_caveat">דיוק המיקום אינו מספיק כדי לקבוע באיזה צד של הגבול אתם נמצאים.</string>
     <string name="nearest_boundary">כ-%1$s מגבול השטח המוגן</string>
     <string name="nearest_exit">היציאה הקרובה ביותר מהשטח המוגן: כ-%1$s</string>
+    <string name="bearing_to_exit">ליציאה · \u2066%1$s %2$d°\u2069</string>
+    <string name="bearing_to_boundary">לגבול · \u2066%1$s %2$d°\u2069</string>
+    <string name="compass_north_up">צפון למעלה</string>
     <string name="compass_low_accuracy">דיוק המצפן נמוך. הניעו את הטלפון בצורת הספרה 8.</string>
     <string name="compass_unreliable">כיוון המצפן אינו אמין כרגע. הניעו את הטלפון בצורת הספרה 8.</string>
     <string name="compass_tilted">החזיקו את הטלפון במצב אופקי יותר, כשהמסך פונה כלפי מעלה.</string>

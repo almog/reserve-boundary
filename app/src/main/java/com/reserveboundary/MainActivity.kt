@@ -14,8 +14,10 @@ import android.provider.Settings
 import android.view.View
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.core.content.ContextCompat
 import androidx.core.view.isVisible
+import androidx.core.view.updateLayoutParams
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -57,6 +59,20 @@ sealed class UiState {
 
         val reserveUncertain = uncertain(exitPoint?.distanceMeters ?: nearbyReserve?.distanceMeters)
         val fireRangeUncertain = uncertain(fireRangeBoundaryMeters)
+
+        // The map bearing is usable even when the phone has no reliable heading.
+        val trueBearing: Float? = when {
+            reserveUncertain -> null
+            exitPoint != null -> bearingTo(exitPoint.lat, exitPoint.lon)
+            nearbyReserve != null -> bearingTo(nearbyReserve.lat, nearbyReserve.lon)
+            else -> null
+        }
+
+        private fun bearingTo(targetLat: Double, targetLon: Double): Float? {
+            val results = FloatArray(2)
+            Location.distanceBetween(lat, lon, targetLat, targetLon, results)
+            return results[1].takeIf { results[0] > 0f && it.isFinite() }
+        }
     }
 }
 
@@ -76,10 +92,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private val hebrew: Boolean
         get() = AppLanguage.isHebrew(resources.configuration.locales[0]?.language)
 
-    /** Magnetic bearing (degrees) toward the displayed target. The rotation-vector sensor
-     *  reports magnetic-north heading, so the compass arithmetic is consistent only if
-     *  this value is also magnetic — see [trueToMagnetic]. */
-    private var bearingToExit: Float? = null
+    private var trueBearing: Float? = null
     private var heading = CompassHeading()
     private var displayedCompassStatus = CompassHeading.Status.WAITING
     private var declination = 0f
@@ -151,8 +164,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     override fun onPause() {
         sensorManager.unregisterListener(this)
         heading = CompassHeading()
-        bearingToExit = null
-        updateCompass()
+        setCompassTarget(null)
         super.onPause()
     }
 
@@ -174,20 +186,47 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         if (heading.status != before) updateCompass()
     }
 
+    private fun setCompassTarget(fix: UiState.HasFix?) {
+        val bearing = fix?.trueBearing
+        trueBearing = bearing
+        val showDial = bearing != null
+        if (binding.compassRow.isVisible != showDial) {
+            // A centered chain would move the dial vertically as the guide comes and goes.
+            binding.question.updateLayoutParams<ConstraintLayout.LayoutParams> {
+                verticalBias = if (showDial) 0f else 0.5f
+            }
+            binding.compassRow.isVisible = showDial
+        }
+        if (bearing == null) {
+            binding.targetBearing.text = null
+            binding.targetBearing.contentDescription = null
+        } else {
+            declination = GeomagneticField(
+                fix.lat.toFloat(), fix.lon.toFloat(), 0f, System.currentTimeMillis()
+            ).declination
+            val point = compassPoint(bearing)
+            val degrees = bearingDegrees(bearing)
+            binding.targetBearing.text = getString(R.string.compass_bearing, point, degrees)
+            val label = if (fix.exitPoint != null) R.string.bearing_to_exit else R.string.bearing_to_boundary
+            binding.targetBearing.contentDescription = getString(label, point, degrees)
+        }
+        updateCompass()
+    }
+
     private fun updateCompass() {
-        val bearing = bearingToExit
+        val bearing = trueBearing
         val status = if (bearing == null) CompassHeading.Status.WAITING else heading.status
-        val device = heading.degrees
-        if (bearing != null && device != null) {
-            binding.exitCompass.setDirection(bearing, device, status == CompassHeading.Status.LOW)
+        if (bearing != null) {
+            // Convert only the sensor heading to true north. The map bearing is already true.
+            val trueHeading = heading.degrees?.plus(declination)
+            binding.exitCompass.setDirection(bearing, trueHeading, status == CompassHeading.Status.LOW)
         }
 
         if (status == displayedCompassStatus) return
         displayedCompassStatus = status
         val calibrating = status == CompassHeading.Status.LOW || status == CompassHeading.Status.UNRELIABLE
-        binding.exitCompass.isVisible = status.showsArrow
+        binding.northUp.isVisible = !status.showsArrow
         binding.calibrationGuide.isVisible = calibrating
-        binding.compassRow.isVisible = status.showsArrow || calibrating
         val hint = when (status) {
             CompassHeading.Status.TILTED -> getString(R.string.compass_tilted)
             CompassHeading.Status.UNRELIABLE -> getString(R.string.compass_unreliable)
@@ -195,7 +234,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             else -> null
         }
         binding.compassHint.text = hint
-        binding.compassHint.visibility = if (hint == null) View.GONE else View.VISIBLE
+        binding.compassHelp.isVisible = hint != null
     }
 
     private fun permissionState(): UiState =
@@ -253,7 +292,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         v.fireRangeDetail.visibility = View.GONE
         v.coords.text = ""
         v.verdict.contentDescription = null
-        bearingToExit = null
 
         when (newState) {
             is UiState.LoadingData -> {
@@ -317,17 +355,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             }
             is UiState.HasFix -> renderFix(newState)
         }
-        updateCompass()
+        setCompassTarget(newState as? UiState.HasFix)
     }
 
     private fun renderFix(s: UiState.HasFix) {
         val v = binding
-        // Compute local magnetic declination once per fix; used to convert any true bearing
-        // we display in the compass into the magnetic frame the rotation sensor reports in.
-        declination = GeomagneticField(
-            s.lat.toFloat(), s.lon.toFloat(), 0f, System.currentTimeMillis()
-        ).declination
-
         renderReserveFix(s)
         renderFireRangeStatus(s)
 
@@ -368,8 +400,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 val displayName = reserveDisplayName(nr.name, nr.nameEn)
                 val formatted = formatDistance(nr.distanceMeters)
                 v.detail.text = getString(R.string.nearest_reserve, formatted, label, displayName)
-
-                if (!s.reserveUncertain) setBearing(s, nr.lat, nr.lon)
             } ?: run {
                 v.detail.text = getString(R.string.not_in_any_reserve)
             }
@@ -388,17 +418,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             } else {
                 lines.joinToString("\n")
             }
-
-            s.exitPoint?.let { ep ->
-                if (!s.reserveUncertain) setBearing(s, ep.lat, ep.lon)
-            }
         }
-    }
-
-    private fun setBearing(s: UiState.HasFix, targetLat: Double, targetLon: Double) {
-        val results = FloatArray(2)
-        Location.distanceBetween(s.lat, s.lon, targetLat, targetLon, results)
-        if (results[0] > 0f) bearingToExit = trueToMagnetic(results[1])
     }
 
     private fun renderFireRangeStatus(s: UiState.HasFix) {
@@ -425,11 +445,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
         v.fireRangeDetail.setTextColor(ContextCompat.getColor(this, R.color.amber_warn))
     }
-
-    /** Location.distanceBetween returns degrees east of TRUE north; the rotation-vector
-     *  sensor reports heading relative to MAGNETIC north. Subtracting the local
-     *  declination converts true bearing to magnetic so the two are comparable. */
-    private fun trueToMagnetic(trueBearingDeg: Float): Float = trueBearingDeg - declination
 
     private fun featureTypeLabel(type: ReserveIndex.Type): String =
         getString(
