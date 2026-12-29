@@ -2,6 +2,8 @@
 
 ## 1. Generate an upload keystore
 
+Run the command in the repository root. Gradle resolves relative `storeFile` paths from that same directory.
+
 ```
 keytool -genkey -v -keystore upload.keystore -alias upload \
   -keyalg RSA -keysize 2048 -validity 10000

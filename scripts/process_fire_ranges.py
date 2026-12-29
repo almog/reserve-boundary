@@ -3,6 +3,7 @@
 # requires-python = ">=3.11"
 # dependencies = [
 #   "certifi",
+#   "shapely>=2.1,<3",
 # ]
 # ///
 """Fetch and normalize GovMap military fire range polygons.
@@ -17,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import ssl
 import sys
@@ -24,6 +26,8 @@ import urllib.request
 from typing import Any
 
 import certifi
+import shapely
+from shapely.geometry import shape
 
 
 SOURCE_LAYER = "govmap:layer_234343"
@@ -154,6 +158,10 @@ def validate_feature_collection(data: dict[str, Any], min_features: int) -> list
     return features
 
 
+class CollapsedRing(ValueError):
+    """Rounding left a ring with fewer than three distinct vertices."""
+
+
 def normalize_geometry(geometry: dict[str, Any], precision: int, feature_index: int) -> dict[str, Any]:
     geom_type = geometry.get("type")
     coords = geometry.get("coordinates")
@@ -163,20 +171,42 @@ def normalize_geometry(geometry: dict[str, Any], precision: int, feature_index: 
     elif geom_type == "MultiPolygon":
         if not isinstance(coords, list) or not coords:
             raise ValueError(f"Empty MultiPolygon at feature {feature_index}")
-        normalized = [
-            normalize_polygon(poly, precision, f"features[{feature_index}].geometry[{i}]")
-            for i, poly in enumerate(coords)
-        ]
+        normalized = []
+        for i, poly in enumerate(coords):
+            try:
+                normalized.append(normalize_polygon(poly, precision, f"features[{feature_index}].geometry[{i}]"))
+            except CollapsedRing as e:
+                print(f"Warning: dropping collapsed polygon: {e}", file=sys.stderr)
+        if not normalized:
+            raise ValueError(f"No polygons remain at feature {feature_index}")
     else:
         raise ValueError(f"Unsupported geometry type at feature {feature_index}: {geom_type!r}")
 
-    return {"type": geom_type, "coordinates": normalized}
+    result = {"type": geom_type, "coordinates": normalized}
+    polygon = shape(result)
+    if polygon.is_valid and not polygon.is_empty:
+        return result
+
+    # Rounding can also create self-intersections. Keep only polygonal area and
+    # snap any new intersection vertices back onto the requested coordinate grid.
+    repaired = shapely.make_valid(polygon, method="structure", keep_collapsed=False)
+    repaired = shapely.set_precision(repaired, 10.0 ** -precision)
+    if repaired.geom_type not in ("Polygon", "MultiPolygon") or repaired.is_empty or not repaired.is_valid:
+        raise ValueError(f"No valid polygonal geometry at feature {feature_index}")
+    print(f"Warning: repaired geometry at feature {feature_index}", file=sys.stderr)
+    return json.loads(shapely.to_geojson(repaired))
 
 
 def normalize_polygon(coords: Any, precision: int, path: str) -> list[list[list[float]]]:
     if not isinstance(coords, list) or not coords:
         raise ValueError(f"Empty Polygon coordinates at {path}")
-    return [normalize_ring(ring, precision, f"{path}[{i}]") for i, ring in enumerate(coords)]
+    rings = [normalize_ring(coords[0], precision, f"{path}[0]")]
+    for i, ring in enumerate(coords[1:], 1):
+        try:
+            rings.append(normalize_ring(ring, precision, f"{path}[{i}]"))
+        except CollapsedRing as e:
+            print(f"Warning: dropping collapsed hole: {e}", file=sys.stderr)
+    return rings
 
 
 def normalize_ring(ring: Any, precision: int, path: str) -> list[list[float]]:
@@ -187,8 +217,8 @@ def normalize_ring(ring: Any, precision: int, path: str) -> list[list[float]]:
     if normalized[0] != normalized[-1]:
         normalized.append(list(normalized[0]))
 
-    if len(normalized) < 4:
-        raise ValueError(f"Invalid ring at {path}: expected at least 4 positions after closing")
+    if len({tuple(p) for p in normalized}) < 3:
+        raise CollapsedRing(f"Fewer than three distinct positions at {path}")
     return normalized
 
 
@@ -196,16 +226,16 @@ def normalize_position(position: Any, precision: int, path: str) -> list[float]:
     if not isinstance(position, list) or len(position) < 2:
         raise ValueError(f"Invalid position at {path}: expected [lon, lat]")
 
-    lon = round_coordinate(position[0], precision, path)
-    lat = round_coordinate(position[1], precision, path)
+    lon = round_coordinate(position[0], precision, path, 180)
+    lat = round_coordinate(position[1], precision, path, 90)
     return [lon, lat]
 
 
-def round_coordinate(value: Any, precision: int, path: str) -> float:
-    try:
-        rounded = round(float(value), precision)
-    except (TypeError, ValueError) as e:
-        raise ValueError(f"Invalid coordinate at {path}: {value!r}") from e
+def round_coordinate(value: Any, precision: int, path: str, limit: int) -> float:
+    if (isinstance(value, bool) or not isinstance(value, (float, int))
+            or not -limit <= value <= limit or not math.isfinite(value)):
+        raise ValueError(f"Invalid coordinate at {path}: {value!r}")
+    rounded = round(float(value), precision)
     return 0.0 if rounded == -0.0 else rounded
 
 
@@ -282,9 +312,9 @@ def write_geojson(collection: dict[str, Any], path: str, pretty: bool) -> None:
     ensure_parent_dir(path)
     with open(path, "w", encoding="utf-8") as f:
         if pretty:
-            json.dump(collection, f, ensure_ascii=False, indent=2)
+            json.dump(collection, f, ensure_ascii=False, indent=2, allow_nan=False)
         else:
-            json.dump(collection, f, ensure_ascii=False, separators=(",", ":"))
+            json.dump(collection, f, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
         f.write("\n")
 
 

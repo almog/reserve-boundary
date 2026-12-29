@@ -3,6 +3,7 @@
     <color name="green_yes">#2E7D32</color>
     <color name="red_no">#C62828</color>
     <color name="amber_warn">#EF6C00</color>
+    <color name="compass_hint">#8A4B00</color>
     <color name="bg">#FFFFFF</color>
     <color name="text_primary">#212121</color>
     <color name="text_secondary">#616161</color>
